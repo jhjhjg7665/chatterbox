@@ -6,6 +6,25 @@ except ImportError:
 __version__ = version("chatterbox-tts")
 
 
-from .tts import ChatterboxTTS
+from .tts import (
+    ChatterboxTTS,
+    Rasa, KakuType, EmotionControl,
+    create_emotion, EMOTION_PRESETS,
+    StreamingConfig, StreamingGenerator,
+    IndicProsodyEngine, IndicProsodicFeatures,
+    ClarityGuardrail,
+    SpeakerEmbeddingCache, get_speaker_cache,
+)
 from .vc import ChatterboxVC
-from .mtl_tts import ChatterboxMultilingualTTS, SUPPORTED_LANGUAGES
+from .mtl_tts import (
+    ChatterboxMultilingualTTS,
+    SUPPORTED_LANGUAGES,
+)
+from .indic_prosody import (
+    Varna, SvaraPitch, Kala, Sthana, Prayatna, Ghosha, Prana, Anunasika,
+    AyogavahaType, SvaraModifiers,
+    encode_varna, encode_varnas, decode_varna, decode_bytes,
+    apply_sandhi, syllabify, Akshara,
+    detect_chandas,
+    verify_shiksha_compliance,
+)
