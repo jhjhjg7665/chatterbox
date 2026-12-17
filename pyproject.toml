@@ -28,7 +28,10 @@ dependencies = [
     "pykakasi==2.3.0",
     "gradio==6.8.0",
     "pyloudnorm",
-    "omegaconf"
+    "omegaconf",
+    # Boids-Inspired Voice Cloning Rules dependencies
+    "scipy>=1.10.0",
+    "pyrubberband>=0.3.0"  # Requires rubberband-cli installed on OS: apt-get install rubberband-cli / brew install rubberband
 ]
 
 [project.urls]

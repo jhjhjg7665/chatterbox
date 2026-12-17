@@ -10,8 +10,14 @@ import librosa
 import torch
 import torch.nn.functional as F
 import perth
+import numpy as np
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
+
+# Boids-Inspired Voice Cloning Rules
+from .timbre_anchor import lock_timbre
+from .momentum_scheduler import get_momentum_chunks
+from .translation_shadow import apply_translation_shadow
 
 from .models.t3 import T3
 from .models.s3tokenizer import S3_SR, drop_invalid_tokens
@@ -794,6 +800,8 @@ class ChatterboxTTS:
         emotion: Optional[EmotionControl] = None,
         language: str = "en",
         return_prosody: bool = False,
+        enable_boids_rules: bool = True,
+        is_translation: bool = False,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, IndicProsodicFeatures]]:
         """
         Generate speech from text with full emotion/prosody control.
@@ -810,9 +818,153 @@ class ChatterboxTTS:
             emotion: Natyashastra EmotionControl (rasa, kaku, etc.)
             language: Language code (for multilingual)
             return_prosody: Whether to return prosodic features
+            enable_boids_rules: Enable Boids-Inspired Voice Cloning Rules (Timbre Anchor, Emotional Momentum, Translation Shadow)
+            is_translation: If True, activates Translation Shadow (Rule 3) for cross-language dubbing
 
         Returns:
             Audio tensor (1, samples) or (audio, prosodic_features)
+        """
+        # Fallback to original behavior if rules are disabled or no prompt
+        if not enable_boids_rules or not audio_prompt_path:
+            return self._original_generate_fallback(
+                text=text,
+                repetition_penalty=repetition_penalty,
+                min_p=min_p,
+                top_p=top_p,
+                audio_prompt_path=audio_prompt_path,
+                exaggeration=exaggeration,
+                cfg_weight=cfg_weight,
+                temperature=temperature,
+                emotion=emotion,
+                language=language,
+                return_prosody=return_prosody,
+            )
+
+        # Load reference for Rules 1 & 3
+        ref_wav, _ = librosa.load(audio_prompt_path, sr=self.sr)
+        
+        # RULE 2: Emotional Momentum (Chunked Generation)
+        chunks = get_momentum_chunks(text, base_exaggeration=exaggeration)
+        full_audio = []
+        
+        for chunk_text, chunk_exag, chunk_cfg in chunks:
+            # Call the internal generation logic for each chunk
+            chunk_wav = self._generate_single_chunk_internal(
+                text=chunk_text,
+                audio_prompt_path=audio_prompt_path,
+                exaggeration=chunk_exag,
+                cfg_weight=chunk_cfg,
+                temperature=temperature,
+                repetition_penalty=repetition_penalty,
+                min_p=min_p,
+                top_p=top_p,
+                emotion=emotion,
+                language=language,
+            )
+            full_audio.append(chunk_wav.squeeze(0).cpu().numpy())
+        
+        # Concatenate chunks
+        generated_wav = np.concatenate(full_audio)
+        
+        # RULE 1: Timbre Anchor (Lock Formants)
+        generated_wav = lock_timbre(generated_wav, ref_wav, sr=self.sr)
+        
+        # RULE 3: Translation Shadow (Match Duration)
+        if is_translation:
+            generated_wav = apply_translation_shadow(generated_wav, ref_wav, sr=self.sr)
+            
+        # Apply existing watermarker
+        watermarked_wav = self.watermarker.apply_watermark(generated_wav, sample_rate=self.sr)
+        return torch.from_numpy(watermarked_wav).unsqueeze(0)
+
+    def _generate_single_chunk_internal(
+        self,
+        text: str,
+        audio_prompt_path: str,
+        exaggeration: float,
+        cfg_weight: float,
+        temperature: float = 0.8,
+        repetition_penalty: float = 1.2,
+        min_p: float = 0.05,
+        top_p: float = 1.0,
+        emotion: Optional[EmotionControl] = None,
+        language: str = "en",
+    ) -> torch.Tensor:
+        """
+        Internal single-chunk generation logic (core T3 + S3Gen inference).
+        Uses passed exaggeration and cfg_weight dynamically.
+        """
+        # Prepare conditionals for this chunk (uses cache if available)
+        self.prepare_conditionals(audio_prompt_path, exaggeration=exaggeration, emotion=emotion, use_cache=True)
+
+        # Update exaggeration in T3Cond
+        if exaggeration != self.conds.t3.emotion_adv[0, 0, 0]:
+            _cond: T3Cond = self.conds.t3
+            self.conds.t3 = T3Cond(
+                speaker_emb=_cond.speaker_emb,
+                cond_prompt_speech_tokens=_cond.cond_prompt_speech_tokens,
+                emotion_adv=exaggeration * torch.ones(1, 1, 1),
+            ).to(device=self.device)
+
+        # Norm and tokenize text
+        text = self.punc_norm(text)
+        text_tokens = self.tokenizer.text_to_tokens(text).to(self.device)
+
+        # Extract prosodic features for Indic languages
+        if language in {"hi", "sa", "mr", "ne", "bn", "gu", "ta", "te", "kn", "ml"}:
+            varnas = self.prosody_engine.process_text(text, script="iast")
+            prosodic_features = self.prosody_engine.extract_prosodic_features(varnas)
+            self.conds.prosodic_features = prosodic_features
+            self.conds.varna_sequence = varnas
+
+        if cfg_weight > 0.0:
+            text_tokens = torch.cat([text_tokens, text_tokens], dim=0)
+
+        sot = self.t3.hp.start_text_token
+        eot = self.t3.hp.stop_text_token
+        text_tokens = F.pad(text_tokens, (1, 0), value=sot)
+        text_tokens = F.pad(text_tokens, (0, 1), value=eot)
+
+        with torch.inference_mode():
+            speech_tokens = self.t3.inference(
+                t3_cond=self.conds.t3,
+                text_tokens=text_tokens,
+                max_new_tokens=1000,
+                temperature=temperature,
+                cfg_weight=cfg_weight,
+                repetition_penalty=repetition_penalty,
+                min_p=min_p,
+                top_p=top_p,
+            )
+            speech_tokens = speech_tokens[0]
+            speech_tokens = drop_invalid_tokens(speech_tokens)
+            speech_tokens = speech_tokens[speech_tokens < 6561]
+            speech_tokens = speech_tokens.to(self.device)
+
+            wav, _ = self.s3gen.inference(
+                speech_tokens=speech_tokens,
+                ref_dict=self.conds.gen,
+            )
+            wav = wav.squeeze(0).detach().cpu().numpy()
+
+        return torch.from_numpy(wav).unsqueeze(0)
+
+    def _original_generate_fallback(
+        self,
+        text: str,
+        repetition_penalty: float = 1.2,
+        min_p: float = 0.05,
+        top_p: float = 1.0,
+        audio_prompt_path: Optional[str] = None,
+        exaggeration: float = 0.5,
+        cfg_weight: float = 0.5,
+        temperature: float = 0.8,
+        emotion: Optional[EmotionControl] = None,
+        language: str = "en",
+        return_prosody: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, IndicProsodicFeatures]]:
+        """
+        Preserves the exact original generate logic as a fallback when Boids rules are disabled.
         """
         if audio_prompt_path:
             self.prepare_conditionals(audio_prompt_path, exaggeration=exaggeration, emotion=emotion)
