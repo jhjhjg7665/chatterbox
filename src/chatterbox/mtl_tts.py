@@ -392,7 +392,7 @@ class ChatterboxMultilingualTTS:
         if language_id.lower() not in SUPPORTED_LANGUAGES:
             raise ValueError(f"Unsupported language: {language_id}")
 
-        yield from self._streaming_generator.stream_generate(text, emotion, **generate_kwargs)
+        yield from self._streaming_generator.stream_generate(text, emotion, language_id=language_id, **generate_kwargs)
 
     def reset_stream(self):
         self._streaming_generator = None

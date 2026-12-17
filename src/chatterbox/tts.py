@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple, Generator, Union
+from enum import Enum
 import functools
 import hashlib
+import inspect
 
 import librosa
 import torch
@@ -350,6 +352,7 @@ class StreamingGenerator:
         self,
         text: str,
         emotion: Optional[EmotionControl] = None,
+        language_id: Optional[str] = None,
         **generate_kwargs,
     ) -> Generator[torch.Tensor, None, None]:
         """
@@ -360,9 +363,18 @@ class StreamingGenerator:
         if self.tts.conds is None:
             raise ValueError("Conditionals not prepared. Call prepare_conditionals first.")
 
-        # Tokenize text
+        # Tokenize text (supports multilingual tokenizers with language_id)
         text = self.tts.punc_norm(text)
-        text_tokens = self.tts.tokenizer.text_to_tokens(text).to(self.tts.device)
+        tokenizer = self.tts.tokenizer
+        if hasattr(tokenizer, 'text_to_tokens'):
+            import inspect
+            sig = inspect.signature(tokenizer.text_to_tokens)
+            if 'language_id' in sig.parameters:
+                text_tokens = tokenizer.text_to_tokens(text, language_id=language_id).to(self.tts.device)
+            else:
+                text_tokens = tokenizer.text_to_tokens(text).to(self.tts.device)
+        else:
+            text_tokens = tokenizer.text_to_tokens(text).to(self.tts.device)
 
         # Apply emotion prosody
         if emotion:
