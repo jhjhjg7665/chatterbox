@@ -802,6 +802,8 @@ class ChatterboxTTS:
         return_prosody: bool = False,
         enable_boids_rules: bool = True,
         is_translation: bool = False,
+        lpc_order: int = 12,
+        momentum_decay: float = 0.85,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, IndicProsodicFeatures]]:
         """
         Generate speech from text with full emotion/prosody control.
@@ -820,6 +822,8 @@ class ChatterboxTTS:
             return_prosody: Whether to return prosodic features
             enable_boids_rules: Enable Boids-Inspired Voice Cloning Rules (Timbre Anchor, Emotional Momentum, Translation Shadow)
             is_translation: If True, activates Translation Shadow (Rule 3) for cross-language dubbing
+            lpc_order: LPC order for Timbre Anchor spectral envelope (default 12)
+            momentum_decay: Emotion decay factor per chunk for Emotional Momentum (default 0.85)
 
         Returns:
             Audio tensor (1, samples) or (audio, prosodic_features)
@@ -838,13 +842,15 @@ class ChatterboxTTS:
                 emotion=emotion,
                 language=language,
                 return_prosody=return_prosody,
+                lpc_order=lpc_order,
+                momentum_decay=momentum_decay,
             )
 
         # Load reference for Rules 1 & 3
         ref_wav, _ = librosa.load(audio_prompt_path, sr=self.sr)
         
         # RULE 2: Emotional Momentum (Chunked Generation)
-        chunks = get_momentum_chunks(text, base_exaggeration=exaggeration)
+        chunks = get_momentum_chunks(text, base_exaggeration=exaggeration, momentum_decay=momentum_decay)
         full_audio = []
         
         for chunk_text, chunk_exag, chunk_cfg in chunks:
@@ -867,7 +873,7 @@ class ChatterboxTTS:
         generated_wav = np.concatenate(full_audio)
         
         # RULE 1: Timbre Anchor (Lock Formants)
-        generated_wav = lock_timbre(generated_wav, ref_wav, sr=self.sr)
+        generated_wav = lock_timbre(generated_wav, ref_wav, sr=self.sr, lpc_order=lpc_order)
         
         # RULE 3: Translation Shadow (Match Duration)
         if is_translation:
@@ -962,6 +968,8 @@ class ChatterboxTTS:
         emotion: Optional[EmotionControl] = None,
         language: str = "en",
         return_prosody: bool = False,
+        lpc_order: int = 12,
+        momentum_decay: float = 0.85,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, IndicProsodicFeatures]]:
         """
         Preserves the exact original generate logic as a fallback when Boids rules are disabled.

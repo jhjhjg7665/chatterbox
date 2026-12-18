@@ -8,7 +8,11 @@ import re
 from typing import List, Tuple
 
 
-def get_momentum_chunks(text: str, base_exaggeration: float = 0.7) -> List[Tuple[str, float, float]]:
+def get_momentum_chunks(
+    text: str,
+    base_exaggeration: float = 0.7,
+    momentum_decay: float = 0.85,
+) -> List[Tuple[str, float, float]]:
     """
     Rule 2: Emotional Momentum (Alignment)
     Splits text by punctuation and decays exaggeration/cfg_weight naturally.
@@ -16,6 +20,7 @@ def get_momentum_chunks(text: str, base_exaggeration: float = 0.7) -> List[Tuple
     Args:
         text: Input text to split into chunks
         base_exaggeration: Starting exaggeration value (0.0 to 1.0)
+        momentum_decay: Decay factor for emotion intensity per chunk (default 0.85 = 85% retention)
     
     Returns:
         List of tuples: (chunk_text, chunk_exaggeration, chunk_cfg_weight)
@@ -27,8 +32,6 @@ def get_momentum_chunks(text: str, base_exaggeration: float = 0.7) -> List[Tuple
     scheduled_chunks = []
     current_exag = base_exaggeration
     current_cfg = 0.3  # Start lower for expressive speech
-    
-    momentum_decay = 0.85  # Each chunk retains 85% of the previous emotion's intensity
     
     for i in range(0, len(chunks) - 1, 2):
         chunk_text = chunks[i].strip()

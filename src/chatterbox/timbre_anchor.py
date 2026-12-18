@@ -5,12 +5,20 @@ Matches the spectral envelope (vocal tract shape) of generated audio to the refe
 using Linear Predictive Coding (LPC). Prevents the voice from sounding "generic" 
 during extreme emotions or long generations.
 """
+import logging
 import numpy as np
 import librosa
 import scipy.signal as signal
 
+logger = logging.getLogger(__name__)
 
-def lock_timbre(generated_wav: np.ndarray, reference_wav: np.ndarray, sr: int = 24000) -> np.ndarray:
+
+def lock_timbre(
+    generated_wav: np.ndarray,
+    reference_wav: np.ndarray,
+    sr: int = 24000,
+    lpc_order: int = 12,
+) -> np.ndarray:
     """
     Rule 1: Timbre Anchor (Cohesion)
     Matches the spectral envelope (vocal tract shape) of generated audio to the reference.
@@ -19,6 +27,7 @@ def lock_timbre(generated_wav: np.ndarray, reference_wav: np.ndarray, sr: int = 
         generated_wav: The generated audio waveform (float32)
         reference_wav: The reference audio waveform (float32)
         sr: Sample rate (default 24000 Hz for Chatterbox)
+        lpc_order: LPC order for spectral envelope estimation (default 12 for F1, F2, F3)
     
     Returns:
         Timbre-anchored waveform as float32
@@ -28,10 +37,10 @@ def lock_timbre(generated_wav: np.ndarray, reference_wav: np.ndarray, sr: int = 
         generated_wav = np.asarray(generated_wav, dtype=np.float32).flatten()
         reference_wav = np.asarray(reference_wav, dtype=np.float32).flatten()
         
-        # Extract LPC coefficients for spectral envelope (Order 12 for F1, F2, F3)
+        # Extract LPC coefficients for spectral envelope
         # LPC order 12 captures first 3 formants well for 24kHz speech
-        ref_lpc = librosa.lpc(reference_wav, order=12)
-        gen_lpc = librosa.lpc(generated_wav, order=12)
+        ref_lpc = librosa.lpc(reference_wav, order=lpc_order)
+        gen_lpc = librosa.lpc(generated_wav, order=lpc_order)
         
         # Blend 70% reference envelope with 30% generated to keep it natural but anchored
         blended_lpc = (0.7 * ref_lpc) + (0.3 * gen_lpc)
@@ -48,5 +57,5 @@ def lock_timbre(generated_wav: np.ndarray, reference_wav: np.ndarray, sr: int = 
         return anchored_wav.astype(np.float32)
     except Exception as e:
         # Fallback: return original if LPC fails
-        print(f"Timbre Anchor failed, returning original: {e}")
+        logger.warning(f"Timbre Anchor failed (lpc_order={lpc_order}), returning original: {e}")
         return np.asarray(generated_wav, dtype=np.float32).flatten()
