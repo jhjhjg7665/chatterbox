@@ -5,6 +5,7 @@ from enum import Enum
 import functools
 import hashlib
 import inspect
+import logging
 
 import librosa
 import torch
@@ -16,8 +17,10 @@ from safetensors.torch import load_file
 
 # Boids-Inspired Voice Cloning Rules
 from .timbre_anchor import lock_timbre
-from .momentum_scheduler import get_momentum_chunks
+from .momentum_scheduler import get_momentum_chunks, inject_breath_between_chunks
 from .translation_shadow import apply_translation_shadow
+from .pitch_contour_lock import match_pitch_contour
+from .micro_jitter import add_micro_jitter
 
 from .models.t3 import T3
 from .models.s3tokenizer import S3_SR, drop_invalid_tokens
@@ -821,12 +824,17 @@ class ChatterboxTTS:
             language: Language code (for multilingual)
             return_prosody: Whether to return prosodic features
             enable_boids_rules: Enable Boids-Inspired Voice Cloning Rules (Timbre Anchor, Emotional Momentum, Translation Shadow)
-            is_translation: If True, activates Translation Shadow (Rule 3) for cross-language dubbing
+            is_translation: If True, activates Translation Shadow (Rule 3) + Pitch Contour Lock for cross-language dubbing
             lpc_order: LPC order for Timbre Anchor spectral envelope (default 12)
             momentum_decay: Emotion decay factor per chunk for Emotional Momentum (default 0.85)
 
         Returns:
             Audio tensor (1, samples) or (audio, prosodic_features)
+
+        Realism Enhancers (active when enable_boids_rules=True):
+            - Breath Injector: Natural inhalation sounds between chunks
+            - Micro-Jitter: Subtle shimmer/jitter for human vocal imperfections
+            - Pitch Contour Lock: F0 warping to match reference (auto-enabled for is_translation)
         """
         # Fallback to original behavior if rules are disabled or no prompt
         if not enable_boids_rules or not audio_prompt_path:
@@ -869,11 +877,26 @@ class ChatterboxTTS:
             )
             full_audio.append(chunk_wav.squeeze(0).cpu().numpy())
         
-        # Concatenate chunks
-        generated_wav = np.concatenate(full_audio)
+        # REALISM ENHANCER: Inject natural breaths between chunks
+        generated_wav = inject_breath_between_chunks(full_audio, sr=self.sr)
         
         # RULE 1: Timbre Anchor (Lock Formants)
         generated_wav = lock_timbre(generated_wav, ref_wav, sr=self.sr, lpc_order=lpc_order)
+        
+        # REALISM ENHANCER: Micro-Jitter (Imperfection Injector)
+        # Adds subtle shimmer/jitter for natural human vocal cord imperfection
+        try:
+            generated_wav = add_micro_jitter(generated_wav, sr=self.sr)
+        except Exception as e:
+            logger.warning(f"Micro-jitter failed, skipping: {e}")
+        
+        # REALISM ENHANCER: S2S Pitch Contour Lock (F0 Warping)
+        # Match generated pitch contour to reference for S2S/translation
+        if is_translation:
+            try:
+                generated_wav = match_pitch_contour(generated_wav, ref_wav, sr=self.sr)
+            except Exception as e:
+                logger.warning(f"Pitch contour lock failed, skipping: {e}")
         
         # RULE 3: Translation Shadow (Match Duration)
         if is_translation:
