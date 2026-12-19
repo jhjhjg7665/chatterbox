@@ -28,3 +28,9 @@ from .indic_prosody import (
     detect_chandas,
     verify_shiksha_compliance,
 )
+# Boids-Inspired Voice Cloning Rules
+from .timbre_anchor import lock_timbre
+from .momentum_scheduler import get_momentum_chunks, inject_breath_between_chunks
+from .pitch_contour_lock import match_pitch_contour
+from .micro_jitter import add_micro_jitter
+from .translation_shadow import apply_translation_shadow
